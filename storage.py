@@ -10,7 +10,9 @@ from datetime import datetime
 import parse
 
 SCHEMA_VERSION = '1'
-DEFAULT_OUTPUT_DIR = r'V:\Rserver\Disease_modle_data\disaster_closures'
+DEFAULT_OUTPUT_DIR = r'V:\Rserver\Disease_modle_data\disaster_closures'  # 只放乾淨 CSV
+DEFAULT_WORK_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data')  # 本機追溯檔
+CLEAN_CSV_NAME = 'disaster_closure.csv'
 CSV_COLUMNS = [
     'schema_version', 'parser_version', 'snapshot_id', 'record_id', 'source_channel',
     'source_notice_id', 'source_document_id', 'row_index', 'statement_index', 'effective_date',

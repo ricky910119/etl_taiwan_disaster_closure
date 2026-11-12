@@ -95,6 +95,22 @@ def print_summary(snapshot, location, extra=None):
     print(f'output: {location}')
 
 
+def update_clean(args, snapshot, records):
+    """把本次乾淨列併入 --output-dir 的 disaster_closure.csv；抓取失敗的 run 不併入。"""
+    if snapshot['collection_status'] != 'ok':
+        print('clean_csv: skipped (collection_status != ok)')
+        return True
+    path = os.path.join(args.output_dir, storage.CLEAN_CSV_NAME)
+    try:
+        s = publish.update_clean_csv(path, records)
+    except (OSError, ValueError) as e:
+        print(f'ERROR clean_csv: {path}: {e}', file=sys.stderr)
+        return False
+    print(f'clean_csv: {path} +{s["inserted"]} rows (total {s["total"]}); '
+          f'excluded={s["excluded"]} skipped={s["skipped"]}')
+    return True
+
+
 def decode_doc(base_dir, meta):
     """讀取保存的原始 bytes 並嚴格解碼；回傳 (text, encoding, error)。"""
     try:
@@ -185,7 +201,7 @@ def run_live_once(args, root):
         print(f'ERROR storage_error: {e}（latest_manifest 未更新）', file=sys.stderr)
         return 1
     print_summary(snap, run_dir)
-    return exit_code(snap)
+    return exit_code(snap) if update_clean(args, snap, records) else 1
 
 
 def run_live(args, root):
@@ -457,12 +473,12 @@ def run_history(args, root):
         print(f'ERROR storage_error: {e}（latest_manifest 未更新）', file=sys.stderr)
         return 1
     print_summary(snap, run_dir, snap['summary'])
-    return exit_code(snap)
+    return exit_code(snap) if update_clean(args, snap, snap['records']) else 1
 
 
 # ---------------------------------------------------------------- reparse
 
-def reparse_history(root, input_dir):
+def reparse_history(args, root, input_dir):
     """只讀已保存 raw，以目前 parser 版本建立新的 history run；不重新抓取。"""
     history_dir = os.path.join(root, 'history')
     os.makedirs(os.path.join(history_dir, 'runs'), exist_ok=True)
@@ -487,10 +503,10 @@ def reparse_history(root, input_dir):
                                                os.path.join(history_dir, 'runs'))
     storage.publish_manifest(history_dir, attempt)
     print_summary(snap, run_dir, snap['summary'])
-    return exit_code(snap)
+    return exit_code(snap) if update_clean(args, snap, snap['records']) else 1
 
 
-def reparse_live(root, input_dir):
+def reparse_live(args, root, input_dir):
     """重新解析每個已保存 live source.bin；保留原 fetched_at 與已存在的 first_seen_at。
 
     輸出到 live/reparse/<snapshot_id>/，不更新代表最新觀測的 live/latest_manifest.json。
@@ -536,16 +552,16 @@ def reparse_live(root, input_dir):
     run_dir = storage.create_run_dir(os.path.join(live_dir, 'reparse'), snapshot_id)
     storage.finalize_run(live_dir, run_dir, snap, records)
     print_summary(snap, run_dir, {'live_sources': len(docs)})
-    return exit_code(snap)
+    return exit_code(snap) if update_clean(args, snap, records) else 1
 
 
 def run_reparse(args, root):
     input_dir = os.path.abspath(args.input_dir)
     try:
         if os.path.isdir(os.path.join(input_dir, 'raw')):
-            return reparse_history(root, input_dir)
+            return reparse_history(args, root, input_dir)
         if os.path.isdir(os.path.join(input_dir, 'runs')):
-            return reparse_live(root, input_dir)
+            return reparse_live(args, root, input_dir)
     except OSError as e:
         print(f'ERROR storage_error: {e}', file=sys.stderr)
         return 1
@@ -568,7 +584,10 @@ def build_parser():
     p = argparse.ArgumentParser(description='DGPA 天然災害停班停課擷取與解析')
     sub = p.add_subparsers(dest='command', required=True)
     out = argparse.ArgumentParser(add_help=False)
-    out.add_argument('--output-dir', default=storage.DEFAULT_OUTPUT_DIR)
+    out.add_argument('--output-dir', default=storage.DEFAULT_OUTPUT_DIR,
+                     help='共享磁碟目錄，只放乾淨的 disaster_closure.csv')
+    out.add_argument('--work-dir', default=storage.DEFAULT_WORK_DIR,
+                     help='本機追溯檔（raw、run、帳本、manifest、first_seen 索引）')
     net = argparse.ArgumentParser(add_help=False)
     net.add_argument('--timeout', type=_number(float, 1, 300), default=30, help='秒')
     net.add_argument('--retries', type=_number(int, 0, 10), default=3)
@@ -600,7 +619,8 @@ def main(argv=None):
     if args.command == 'publish':
         return publish.run(args)
     try:
-        root = storage.prepare_root(args.output_dir)
+        args.output_dir = storage.prepare_root(args.output_dir)
+        root = storage.prepare_root(args.work_dir)
         lock = storage.acquire_lock(root)
     except storage.StorageError as e:
         print(f'ERROR storage_error: {e}', file=sys.stderr)

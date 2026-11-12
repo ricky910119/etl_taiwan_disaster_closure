@@ -195,6 +195,8 @@ schema_version,parser_version,snapshot_id,record_id,source_channel,source_notice
 
 ## 7. 共享磁碟檔案與發布契約
 
+> **2026-11-12 使用者變更：** 共享磁碟 `V:\Rserver\Disease_modle_data\disaster_closures` 只放一個乾淨的 `disaster_closure.csv`（與第 6.3 節 PostgreSQL 相同的 11 欄、過濾與去重規則）。下列 raw、runs、manifest 等追溯結構改存 Windows 本機 `--work-dir`（預設專案內 `data\`），不上共享磁碟、不進資料庫。
+
 ```text
 disaster_closures/
   live/

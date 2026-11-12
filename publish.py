@@ -1,9 +1,10 @@
-"""可選 PostgreSQL 發布：只把乾淨的 11 欄寫入 disaster_closure。
+"""乾淨 11 欄資料：共享磁碟的 disaster_closure.csv 與可選 PostgreSQL 發布共用同一投影與去重。
 
-僅由 `main.py publish` 明確觸發；history／live／reparse 不寫庫。只 INSERT、不 UPDATE／DELETE，
-失敗整批回滾。連線字串由環境變數提供，schema 由 --schema 明確指定。
+PostgreSQL 僅由 `main.py publish` 明確觸發；history／live／reparse 不寫庫。只 INSERT、
+不 UPDATE／DELETE，失敗整批回滾。連線字串由環境變數提供，schema 由 --schema 明確指定。
 """
 import csv
+import io
 import os
 from collections import Counter, defaultdict
 from datetime import date, datetime, time
@@ -82,6 +83,65 @@ def select_rows(records):
     return rows, excluded
 
 
+def merge(existing_rows, rows):
+    """PostgreSQL 與乾淨 CSV 共用的去重規則；只回傳要新增的列，不改既有列。"""
+    existing = defaultdict(list)
+    for r in existing_rows:
+        existing[key_of(r)].append((r[5], r[6], r[10]))
+    skipped, to_insert = Counter(), []
+    for row in rows:
+        seen = existing[key_of(row)]
+        version = (row[5], row[6], row[10])
+        if version in seen:
+            skipped['already_present'] += 1
+        elif row[10] is None and seen:
+            # 歷史回補不覆寫、也不並列於既有（含即時觀測）版本
+            same = any((s[0], s[1]) == (row[5], row[6]) for s in seen)
+            skipped['retrospective_scope_present' if same else 'conflicts_existing'] += 1
+        elif any(s[2] is not None and (s[0], s[1]) == (row[5], row[6]) for s in seen):
+            skipped['same_status_already_observed'] += 1
+        else:
+            to_insert.append(row)
+            seen.append(version)
+    return to_insert, skipped
+
+
+def _cell(value):
+    if value is None:
+        return ''
+    if isinstance(value, time):
+        return value.strftime('%H:%M')
+    return value.isoformat() if isinstance(value, (date, datetime)) else value
+
+
+def _typed(rec):
+    def opt(v, parse_fn):
+        return parse_fn(v) if v else None
+    return (date.fromisoformat(rec['date']), rec['city'], rec['scope_type'], rec['scope_name'] or None,
+            rec['school_scope'] or None, rec['work_status'], rec['school_status'], rec['period'],
+            opt(rec['start_time'], time.fromisoformat), opt(rec['end_time'], time.fromisoformat),
+            opt(rec['first_seen_at'], datetime.fromisoformat))
+
+
+def update_clean_csv(path, records):
+    """把本次 run 的乾淨列併入共享磁碟上唯一的 disaster_closure.csv（同目錄暫存後替換）。"""
+    rows, excluded = select_rows(records)
+    existing = []
+    if os.path.exists(path):
+        with open(path, encoding='utf-8-sig', newline='') as f:
+            existing = [_typed(r) for r in csv.DictReader(f)]
+    to_insert, skipped = merge(existing, rows)
+    if to_insert or not os.path.exists(path):
+        merged = sorted(existing + to_insert, key=lambda r: tuple(_cell(v) for v in r))
+        buf = io.StringIO(newline='')
+        writer = csv.writer(buf)
+        writer.writerow(COLUMNS)
+        writer.writerows([_cell(v) for v in r] for r in merged)
+        storage.write_bytes_atomic(path, buf.getvalue().encode('utf-8-sig'))
+    return {'inserted': len(to_insert), 'total': len(existing) + len(to_insert),
+            'excluded': dict(excluded), 'skipped': dict(skipped)}
+
+
 def write_rows(dsn, schema, rows):
     """單一交易：鎖表 → 讀既有列 → 只插入新版本；例外時 psycopg 自動回滾。"""
     import psycopg  # 只有明確發布時才需要 driver
@@ -89,29 +149,14 @@ def write_rows(dsn, schema, rows):
 
     table = sql.Identifier(schema, TABLE)
     cols = sql.SQL(', ').join(sql.Identifier(c) for c in COLUMNS)
-    skipped, to_insert = Counter(), []
     with psycopg.connect(dsn) as conn, conn.cursor() as cur:
         cur.execute(sql.SQL('LOCK TABLE {} IN SHARE ROW EXCLUSIVE MODE').format(table))
-        existing = defaultdict(list)
+        existing = []
         if rows:
             cur.execute(sql.SQL('SELECT {} FROM {} WHERE date BETWEEN %s AND %s').format(cols, table),
                         (min(r[0] for r in rows), max(r[0] for r in rows)))
-            for r in cur.fetchall():
-                existing[key_of(r)].append((r[5], r[6], r[10]))
-        for row in rows:
-            seen = existing[key_of(row)]
-            version = (row[5], row[6], row[10])
-            if version in seen:
-                skipped['already_present'] += 1
-            elif row[10] is None and seen:
-                # 歷史回補不覆寫、也不並列於既有（含即時觀測）版本
-                same = any((s[0], s[1]) == (row[5], row[6]) for s in seen)
-                skipped['retrospective_scope_present' if same else 'conflicts_existing'] += 1
-            elif any(s[2] is not None and (s[0], s[1]) == (row[5], row[6]) for s in seen):
-                skipped['same_status_already_observed'] += 1
-            else:
-                to_insert.append(row)
-                seen.append(version)
+            existing = cur.fetchall()
+        to_insert, skipped = merge(existing, rows)
         if to_insert:
             placeholders = sql.SQL(', ').join(sql.Placeholder() for _ in COLUMNS)
             cur.executemany(sql.SQL('INSERT INTO {} ({}) VALUES ({})').format(table, cols, placeholders),
