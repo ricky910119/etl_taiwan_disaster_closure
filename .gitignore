@@ -1,0 +1,44 @@
+# Python / local tooling
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+.idea/
+.vscode/
+
+# Secrets / machine-local configuration
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.pfx
+*.p12
+
+# Runtime data: keep all generated source/data outside tracked source
+/data/
+/outputs/
+/raw/
+/cache/
+/.cache/
+/runs/
+/live/
+/history/
+/logs/
+/state/
+*.log
+*.tmp
+*.temp
+*.part
+
+# This investigation's downloaded corpus and machine-generated audit outputs
+/research_notes/停班停課來源解析/raw_archive/
+/research_notes/停班停課來源解析/archive_*.json
+/research_notes/停班停課來源解析/live_*.json
+/research_notes/停班停課來源解析/live_*.html
+/research_notes/停班停課來源解析/live_*.txt
+
+# Small, intentionally authored fixtures under fixtures/ remain trackable.

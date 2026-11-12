@@ -1,0 +1,3 @@
+beautifulsoup4>=4.12
+# 只有 `python main.py publish` 需要 PostgreSQL driver
+psycopg[binary]>=3.1
